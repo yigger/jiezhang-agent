@@ -12,33 +12,32 @@ Copy `.env.example` to `.env`, then fill your real keys and MySQL config.
 
 Important: `MYSQL_USER` should be a **read-only** account.
 
-## 3) Run
+## 3) Run (IM-style Chat)
+
+Start chat by user id:
 
 ```bash
-uv run python main.py "上个月新增用户数是多少？"
-```
-or:
-```bash
-uv run python -m jiezhang_agent.cli "上个月新增用户数是多少？"
+uv run python main.py --user-id 1001
 ```
 
-Tool-calling mode (statement-only, recommended for billing):
+Start with explicit tenant and a new session:
 
 ```bash
-uv run python main.py "帮我总结 2026-04 的账单" --use-tools --user-id 12345
+uv run python main.py --tenant-id team_a --user-id 1001 --new-session
 ```
 
-Category inference mode (e.g. map "包子 25" to a category):
+Continue an existing session:
 
 ```bash
-uv run python main.py "包子 25" --infer-category
+uv run python main.py --tenant-id team_a --user-id 1001 --session-id <session_id>
 ```
 
-With optional LLM rerank:
+In-chat commands:
 
-```bash
-uv run python main.py "包子 25" --infer-category --llm-rerank
-```
+- `/session` show current session info
+- `/new` start a fresh session
+- `/memory key=value` save long-term user memory
+- `/exit` exit chat
 
 ## Security controls included
 
@@ -74,11 +73,15 @@ llm = ChatOpenAI(model="gpt-5.4", temperature=0).bind_tools(tools)
 ## Project structure
 
 ```text
+docs/
+  session_memory_guide.md
 jiezhang_agent/
   __init__.py
   cli.py
   config.py
   service.py
+  session_store.py
+  memory_store.py
   db_utils.py
   statement_tools.py
   category_matcher.py
@@ -86,6 +89,9 @@ main.py
 README.md
 pyproject.toml
 ```
+
+Learning guide:
+- `docs/session_memory_guide.md`
 
 Tool names:
 - `get_my_statement_month_summary`

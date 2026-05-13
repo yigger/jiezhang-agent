@@ -1,74 +1,180 @@
+from __future__ import annotations
+
 import argparse
 import json
 
 
+def _parse_memory_kv(raw_pair: str) -> tuple[str, object]:
+    if "=" not in raw_pair:
+        raise ValueError("memory must use key=value format")
+    key, raw_value = raw_pair.split("=", 1)
+    key = key.strip()
+    raw_value = raw_value.strip()
+    if not key:
+        raise ValueError("memory key cannot be empty")
+    try:
+        value = json.loads(raw_value)
+    except json.JSONDecodeError:
+        value = raw_value
+    return key, value
+
+
+def _print_chat_help() -> None:
+    print("[Commands]")
+    print("  /exit                Exit chat")
+    print("  /session             Show active session info")
+    print("  /new                 Start a new session")
+    print("  /memory key=value    Save long-term memory for current user")
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Safe MySQL retrieval with LangChain")
-    parser.add_argument("question", help="Natural-language question")
+    parser = argparse.ArgumentParser(description="IM-style billing agent chat")
+    parser.add_argument("--user-id", type=int, required=True, help="Authenticated user ID (required).")
     parser.add_argument(
-        "--use-tools",
-        action="store_true",
-        help="Use prebuilt statement tool functions instead of free-form SQL generation.",
+        "--tenant-id",
+        default="default",
+        help="Tenant/organization ID (default: default).",
     )
     parser.add_argument(
-        "--user-id",
-        type=int,
+        "--session-id",
         default=None,
-        help="Current authenticated user ID. Required when --use-tools is enabled.",
+        help="Continue an existing session by session_id.",
     )
     parser.add_argument(
-        "--show-json",
+        "--new-session",
         action="store_true",
-        help="When using tools, also print raw tool JSON payloads.",
+        help="Force creating a fresh session.",
     )
     parser.add_argument(
-        "--infer-category",
-        action="store_true",
-        help="Run category inference mode, e.g. '包子 25'.",
+        "--history-turns",
+        type=int,
+        default=6,
+        help="How many recent turns to load as context (default: 6).",
     )
     parser.add_argument(
-        "--llm-rerank",
-        action="store_true",
-        help="With --infer-category, use LLM to rerank top category candidates.",
+        "--memory-db",
+        default=".data/agent_memory.sqlite3",
+        help="SQLite path for session+memory persistence.",
     )
     args = parser.parse_args()
 
-    from sqlalchemy import create_engine
+    if args.user_id <= 0:
+        parser.error("--user-id must be a positive integer.")
 
-    from jiezhang_agent.category_matcher import infer_category
-    from jiezhang_agent.config import build_llm, load_settings
-    from jiezhang_agent.db_utils import build_mysql_uri
-    from jiezhang_agent.service import answer_question, answer_with_statement_tools
+    from jiezhang_agent.config import load_settings
+    from jiezhang_agent.memory_store import MemoryStore
+    from jiezhang_agent.service import answer_with_statement_tools
+    from jiezhang_agent.session_store import SessionIdentity, SessionStore
 
     settings = load_settings()
-    uri = build_mysql_uri(
-        mysql_host=settings.mysql_host,
-        mysql_port=settings.mysql_port,
-        mysql_user=settings.mysql_user,
-        mysql_password=settings.mysql_password,
-        mysql_database=settings.mysql_database,
-    )
-    engine = create_engine(uri, pool_pre_ping=True)
+    session_store = SessionStore(args.memory_db)
+    memory_store = MemoryStore(args.memory_db)
 
-    if args.infer_category:
-        llm = build_llm(settings, for_tools=True) if args.llm_rerank else None
-        result = infer_category(
-            engine=engine,
-            raw_input=args.question,
-            llm=llm,
-            use_llm_rerank=args.llm_rerank,
+    if args.new_session or not args.session_id:
+        active_session_id = session_store.create_session(
+            tenant_id=args.tenant_id,
+            user_id=args.user_id,
+            title="IM Chat",
         )
-        print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
-        return
+    else:
+        active_session_id = args.session_id
+        session_store.assert_session_owner(
+            SessionIdentity(
+                tenant_id=args.tenant_id,
+                user_id=args.user_id,
+                session_id=active_session_id,
+            )
+        )
 
-    if args.use_tools:
-        if args.user_id is None or args.user_id <= 0:
-            parser.error("--user-id must be a positive integer when --use-tools is enabled.")
-        answer_with_statement_tools(args.question, args.user_id, settings, show_json=args.show_json)
-        return
+    identity = SessionIdentity(
+        tenant_id=args.tenant_id,
+        user_id=args.user_id,
+        session_id=active_session_id,
+    )
 
-    answer_question(args.question, settings)
+    print("[Chat Started]")
+    print(
+        json.dumps(
+            {
+                "tenant_id": args.tenant_id,
+                "user_id": args.user_id,
+                "session_id": active_session_id,
+                "memory_db": args.memory_db,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
+    _print_chat_help()
+
+    while True:
+        try:
+            user_text = input("\nYou> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print("\n[Exit]")
+            break
+
+        if not user_text:
+            continue
+        if user_text in {"/exit", "exit", "quit"}:
+            print("[Exit]")
+            break
+        if user_text == "/session":
+            print(
+                json.dumps(
+                    {
+                        "tenant_id": identity.tenant_id,
+                        "user_id": identity.user_id,
+                        "session_id": identity.session_id,
+                        "history_turns": args.history_turns,
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+            continue
+        if user_text == "/new":
+            new_sid = session_store.create_session(
+                tenant_id=args.tenant_id,
+                user_id=args.user_id,
+                title="IM Chat",
+            )
+            identity = SessionIdentity(
+                tenant_id=args.tenant_id,
+                user_id=args.user_id,
+                session_id=new_sid,
+            )
+            print(f"[New Session] {new_sid}")
+            continue
+        if user_text.startswith("/memory "):
+            raw_pair = user_text[len("/memory ") :].strip()
+            try:
+                memory_key, value = _parse_memory_kv(raw_pair)
+                memory_store.upsert_memory(
+                    tenant_id=identity.tenant_id,
+                    user_id=identity.user_id,
+                    memory_key=memory_key,
+                    value=value,
+                    source="manual_chat_command",
+                    confidence=1.0,
+                )
+                print(f"[Memory Saved] {memory_key}")
+            except Exception as exc:
+                print(f"[Memory Error] {exc}")
+            continue
+
+        answer_with_statement_tools(
+            question=user_text,
+            user_id=args.user_id,
+            settings=settings,
+            show_json=False,
+            session_store=session_store,
+            memory_store=memory_store,
+            identity=identity,
+            history_turns=args.history_turns,
+        )
 
 
 if __name__ == "__main__":
     main()
+
