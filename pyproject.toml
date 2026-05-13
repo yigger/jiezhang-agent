@@ -16,3 +16,6 @@ dependencies = [
     "sqlalchemy>=2.0.44",
     "sqlglot>=27.24.2",
 ]
+
+[project.scripts]
+jiezhang-agent = "jiezhang_agent.cli:main"
